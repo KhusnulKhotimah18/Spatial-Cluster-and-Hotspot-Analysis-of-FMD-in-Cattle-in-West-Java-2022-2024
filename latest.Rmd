@@ -1,0 +1,1413 @@
+---
+title: "Spatiotemporal Cluster and Hotspot Analysis of Foot-and-Mouth Disease in Cattle:
+  A GIS-Based Approach in West Java Province (2022-2024)"
+author: "Khusnul Khotimah"
+date: "2026-11-26"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+## Joining Excel Data with Regency/City Coordinate Shapefiles
+
+Install and Load Required Packages
+
+```{r}
+library(sf)        
+library(readxl)    
+library(dplyr)     
+library(spdep)     
+library(writexl)   
+library(moments)
+```
+
+Load Shapefile Data
+
+```{r}
+shp <- st_read("Provinsi Jawa Barat-KAB_KOTA_PL.shp")
+colnames(shp)
+```
+
+Load Excel Data
+
+```{r}
+data_excel <- read_excel("data_pmk_jabar.xlsx", sheet = 2)
+colnames(data_excel)
+```
+
+Merging the Files
+
+```{r}
+shp_data <- shp %>%
+  left_join(data_excel, by = c("nama" = "nama_kabupaten_kota"))
+```
+
+Selecting Required Columns
+
+```{r}
+data_fixed <- shp_data[, c("nama", "pmk_2022", "pmk_2023", "pmk_2024", "populasi_2022", "populasi_2023_int", "populasi_2023_22", "populasi_2023_24", "populasi_2024", "geometry")]
+```
+
+Round interpolated 2023 population values to whole numbers
+
+```{r}
+data_fixed$populasi_2023_int <- round(data_fixed$populasi_2023_int)
+```
+
+Add an ID column based on row order
+
+```{r}
+data_fixed <- data_fixed %>%
+  mutate(id = 1:nrow(data_fixed))
+```
+
+## CALCULATING THE INCIDENCE RATE
+
+```{r}
+data_fixed <- data_fixed %>%
+  mutate(
+    IR_2022 = (pmk_2022 / populasi_2022) * 1000,
+    IR_2023_int = (pmk_2023 / populasi_2023_int) * 1000,
+    IR_2023_22 = (pmk_2023 / populasi_2023_22) * 1000,
+    IR_2023_24 = (pmk_2023 / populasi_2023_24) * 1000,
+    IR_2024 = (pmk_2024 / populasi_2024) * 1000
+  )
+```
+
+Round to 2 decimal places
+
+```{r}
+data_fixed_ar <- data_fixed %>%
+  st_drop_geometry() %>%
+  select(nama, IR_2022, IR_2023_int, IR_2023_22, 
+         IR_2023_24, IR_2024) %>%
+  mutate(across(starts_with("IR"), ~round(., 2)))
+```
+
+Choropleth Maps
+
+```{r}
+#Choropleth Maps
+
+class(data_fixed)    
+st_crs(data_fixed)
+
+library(sf)
+library(dplyr)
+library(tidyr)
+library(ggplot2)
+library(ggspatial)
+
+data_fixed$code <- 1:27
+```
+
+```{r}
+brks  <- c(0, 10, 25, 50, 100, 250, 500, Inf)
+labs  <- c("0–<10", "10–<25", "25–<50", "50–<100",
+           "100–<250", "250–<500", "≥500")
+
+map_long <- data_fixed %>%
+  select(code, IR_2022, IR_2023_int, IR_2024) %>%
+  pivot_longer(cols = starts_with("IR_"),
+               names_to = "year", values_to = "IR") %>%
+  mutate(
+    year  = factor(year,
+                   levels = c("IR_2022", "IR_2023_int", "IR_2024"),
+                   labels = c("2022", "2023*", "2024")),
+    IR_class = cut(IR, breaks = brks, labels = labs,
+                   right = FALSE, include.lowest = TRUE)
+  )
+```
+
+```{r}
+lab_pts <- st_point_on_surface(data_fixed["code"])
+```
+
+Visualization
+
+```{r}
+p <- ggplot() +
+  geom_sf(data = map_long, aes(fill = IR_class),
+          color = "grey30", linewidth = 0.2) +
+  geom_sf_text(data = lab_pts, aes(label = code), size = 2.3) +
+  facet_wrap(~ year, nrow = 1) +
+  scale_fill_brewer(palette = "YlOrRd", name = "Incidence rate\n(per 1,000 cattle)",
+                    drop = FALSE) +
+  annotation_scale(location = "bl", width_hint = 0.3, text_cex = 0.6) +
+  annotation_north_arrow(location = "tr", which_north = "true",
+                         height = unit(0.8, "cm"), width = unit(0.8, "cm"),
+                         style = north_arrow_minimal) +
+  labs(x = NULL, y = NULL) +
+  theme_minimal() +
+  theme(axis.text = element_blank(),
+        panel.grid = element_blank(),
+        strip.text = element_text(face = "bold"))
+
+p
+```
+
+```{r}
+ggsave("Fig_choropleth_IR.png", p, width = 12, height = 4.5, dpi = 600)
+```
+
+
+```{r}
+#suplementary chloropleth map(carry forward dan carry-back)
+
+map_long_22 <- data_fixed %>%
+  select(code, IR_2022, IR_2023_22, IR_2024) %>%
+  pivot_longer(cols = starts_with("IR_"),
+               names_to = "year", values_to = "IR") %>%
+  mutate(
+    year  = factor(year,
+                   levels = c("IR_2022", "IR_2023_22", "IR_2024"),
+                   labels = c("2022", "2023**", "2024")),
+    IR_class = cut(IR, breaks = brks, labels = labs,
+                   right = FALSE, include.lowest = TRUE)
+  )
+
+map_long_24 <- data_fixed %>%
+  select(code, IR_2022, IR_2023_24, IR_2024) %>%
+  pivot_longer(cols = starts_with("IR_"),
+               names_to = "year", values_to = "IR") %>%
+  mutate(
+    year  = factor(year,
+                   levels = c("IR_2022", "IR_2023_24", "IR_2024"),
+                   labels = c("2022", "2023***", "2024")),
+    IR_class = cut(IR, breaks = brks, labels = labs,
+                   right = FALSE, include.lowest = TRUE)
+  )
+```
+
+```{r}
+p_22 <- ggplot() +
+  geom_sf(data = map_long_22, aes(fill = IR_class),
+          color = "grey30", linewidth = 0.2) +
+  geom_sf_text(data = lab_pts, aes(label = code), size = 2.3) +
+  facet_wrap(~ year, nrow = 1) +
+  scale_fill_brewer(palette = "YlOrRd", name = "Incidence rate\n(per 1,000 cattle)",
+                    drop = FALSE) +
+  annotation_scale(location = "bl", width_hint = 0.3, text_cex = 0.6) +
+  annotation_north_arrow(location = "tr", which_north = "true",
+                         height = unit(0.8, "cm"), width = unit(0.8, "cm"),
+                         style = north_arrow_minimal) +
+  labs(x = NULL, y = NULL) +
+  theme_minimal() +
+  theme(axis.text = element_blank(),
+        panel.grid = element_blank(),
+        strip.text = element_text(face = "bold"))
+
+p_22
+
+p_24 <- ggplot() +
+  geom_sf(data = map_long_24, aes(fill = IR_class),
+          color = "grey30", linewidth = 0.2) +
+  geom_sf_text(data = lab_pts, aes(label = code), size = 2.3) +
+  facet_wrap(~ year, nrow = 1) +
+  scale_fill_brewer(palette = "YlOrRd", name = "Incidence rate\n(per 1,000 cattle)",
+                    drop = FALSE) +
+  annotation_scale(location = "bl", width_hint = 0.3, text_cex = 0.6) +
+  annotation_north_arrow(location = "tr", which_north = "true",
+                         height = unit(0.8, "cm"), width = unit(0.8, "cm"),
+                         style = north_arrow_minimal) +
+  labs(x = NULL, y = NULL) +
+  theme_minimal() +
+  theme(axis.text = element_blank(),
+        panel.grid = element_blank(),
+        strip.text = element_text(face = "bold"))
+
+p_24
+```
+
+```{r}
+ggsave("Fig_choropleth_IR22.png", p_22, width = 12, height = 4.5, dpi = 600)
+```
+
+```{r}
+ggsave("Fig_choropleth_IR24.png", p_24, width = 12, height = 4.5, dpi = 600)
+```
+
+## Statistical Summary
+
+```{r}
+#2022
+mean(data_fixed$IR_2022, na.rm = TRUE)
+median(data_fixed$IR_2022, na.rm = TRUE)
+sd(data_fixed$IR_2022, na.rm = TRUE)
+skewness(data_fixed$IR_2022, na.rm = TRUE)
+kurtosis(data_fixed$IR_2022, na.rm = TRUE)
+```
+
+```{r}
+#2023_int
+mean(data_fixed$IR_2023_int, na.rm = TRUE)
+median(data_fixed$IR_2023_int, na.rm = TRUE)
+sd(data_fixed$IR_2023_int, na.rm = TRUE)
+skewness(data_fixed$IR_2023_int, na.rm = TRUE)
+kurtosis(data_fixed$IR_2023_int, na.rm = TRUE)
+```
+
+```{r}
+#2023_22
+mean(data_fixed$IR_2023_22, na.rm = TRUE)
+median(data_fixed$IR_2023_22, na.rm = TRUE)
+sd(data_fixed$IR_2023_22, na.rm = TRUE)
+skewness(data_fixed$IR_2023_22, na.rm = TRUE)
+kurtosis(data_fixed$IR_2023_22, na.rm = TRUE)
+```
+
+```{r}
+#2023_24
+mean(data_fixed$IR_2023_24, na.rm = TRUE)
+median(data_fixed$IR_2023_24, na.rm = TRUE)
+sd(data_fixed$IR_2023_24, na.rm = TRUE)
+skewness(data_fixed$IR_2023_24, na.rm = TRUE)
+kurtosis(data_fixed$IR_2023_24, na.rm = TRUE)
+```
+
+```{r}
+#2024
+mean(data_fixed$IR_2024, na.rm = TRUE)
+median(data_fixed$IR_2024, na.rm = TRUE)
+sd(data_fixed$IR_2024, na.rm = TRUE)
+skewness(data_fixed$IR_2024, na.rm = TRUE)
+kurtosis(data_fixed$IR_2024, na.rm = TRUE)
+```
+
+## Compute Spatial Weight Matrix
+
+```{r}
+#Global Moran's I and LISA
+nb_queen <- poly2nb(data_fixed, queen = TRUE)
+summary(nb_queen)                 # Check for neighborless units
+table(card(nb_queen))             # Neighbor count distribution
+data.frame(code = 1:27, n_nb = card(nb_queen))   
+which(card(nb_queen) == 1)        # Units with one neighbor
+
+lw_queen <- nb2listw(nb_queen, style = "W")
+```
+
+```{r}
+which(card(nb_queen) == max(card(nb_queen)))   # Units with the most neighbors
+```
+
+```{r}
+nb_queen[[11]]                                  # Neighbors of Bandung Cit
+card(nb_queen)[11]                              # Number of neighbors of Bandung City
+```
+
+```{r}
+nb_queen[[20]]
+card(nb_queen)[20]
+```
+
+```{r}
+#Getis-Ord Gi*
+nb_queen_st <- include.self(poly2nb(data_fixed, queen = TRUE))
+lw_queen_st <- nb2listw(nb_queen_st, style = "W")
+summary(nb_queen_st)
+```
+
+Neighborhood and Spatial Weights Summary
+```{r}
+#Global Morans and LISA
+nb_tab <- data.frame(
+  Code         = 1:27,
+  Regency_City = data_fixed$nama,   
+  N_neighbours = card(nb_queen),
+  Neighbours   = sapply(nb_queen, function(x) paste(x, collapse = ",")),
+  Weight       = round(1 / card(nb_queen), 3)
+)
+nb_tab
+```
+
+```{r}
+#Gi*
+nb_tab_gi <- data.frame(
+  Code         = 1:27,
+  Regency_City = data_fixed$nama,   
+  N_members    = card(nb_queen_st),
+  Members      = sapply(nb_queen_st, function(x) paste(sort(x), collapse = ",")),
+  Weight       = round(1 / card(nb_queen_st), 3)
+)
+nb_tab_gi
+```
+
+## GLOBAL MORAN'S I
+
+```{r}
+# Global Morans I (Randomization)
+
+moran_2022 <- moran.test(data_fixed$IR_2022, lw_queen, randomisation = TRUE, alternative = "greater");moran_2022
+moran_2023_int <- moran.test(data_fixed$IR_2023_int, lw_queen, randomisation = TRUE, alternative = "greater");moran_2023_int
+moran_2023_22 <- moran.test(data_fixed$IR_2023_22, lw_queen, randomisation = TRUE, alternative = "greater");moran_2023_22
+moran_2023_24 <- moran.test(data_fixed$IR_2023_24, lw_queen, randomisation = TRUE, alternative = "greater");moran_2023_24
+moran_2024 <- moran.test(data_fixed$IR_2024, lw_queen, randomisation = TRUE, alternative = "greater")
+moran_2024
+```
+
+```{r}
+# Global Morans I (Permutation)
+
+set.seed(2026)
+
+mc_2022 <- moran.mc(data_fixed$IR_2022, lw_queen, nsim = 9999, alternative = "greater")
+mc_2022
+mc_2022$p.value
+
+mc_2023_int <- moran.mc(data_fixed$IR_2023_int, lw_queen, nsim = 9999, alternative = "greater")
+mc_2023_int
+mc_2023_int$p.value
+
+mc_2023_22 <- moran.mc(data_fixed$IR_2023_22, lw_queen, nsim = 9999, alternative = "greater")
+mc_2023_22
+mc_2023_22$p.value
+
+mc_2023_24 <- moran.mc(data_fixed$IR_2023_24, lw_queen, nsim = 9999, alternative = "greater")
+mc_2023_24
+mc_2023_24$p.value
+
+mc_2024 <- moran.mc(data_fixed$IR_2024, lw_queen, nsim = 9999, alternative = "greater")
+mc_2024
+mc_2024$p.value
+```
+
+
+## LISA (Local Moran's I)
+
+```{r}
+vars <- c(y2022     = "IR_2022",
+          y2023_int = "IR_2023_int",
+          y2023_22  = "IR_2023_22",
+          y2023_24  = "IR_2023_24",
+          y2024     = "IR_2024")
+
+run_lisa <- function(var, nsim = 9999, alpha = 0.05) {
+  x <- data_fixed[[var]]
+
+  # analytic (conditional randomisation), two sides
+  an <- localmoran(x, lw_queen, alternative = "two.sided")
+
+  # Conditional permutation
+  pm   <- localmoran_perm(x, lw_queen, nsim = nsim,
+                          alternative = "two.sided", iseed = 2026)
+  pcol <- grep("^Pr\\(z.*Sim$", colnames(pm), value = TRUE)[1]
+
+  # Quadrants (Without significance threshold)
+  zc   <- x - mean(x)
+  lagz <- lag.listw(lw_queen, zc)
+  quad <- ifelse(zc >= 0 & lagz >= 0, "High-High",
+          ifelse(zc <  0 & lagz <  0, "Low-Low",
+          ifelse(zc >= 0 & lagz <  0, "High-Low", "Low-High")))
+
+  p      <- an[, "Pr(z != E(Ii))"]
+  q      <- p.adjust(p, method = "BH")
+  p_perm <- pm[, pcol]
+  q_perm <- p.adjust(p_perm, method = "BH")
+
+  data.frame(
+    Code = 1:27, Name = data_fixed$nama, IR = x,
+    I = an[, "Ii"], z = an[, "Z.Ii"],
+    p = p, q = q, p_perm = p_perm, q_perm = q_perm,
+    Quadrant = quad,
+    Cluster      = ifelse(q      < alpha, quad, "Not significant"),
+    Cluster_perm = ifelse(q_perm < alpha, quad, "Not significant")
+  )
+}
+
+set.seed(2026)
+lisa <- lapply(vars, run_lisa)   # list: lisa$y2022, lisa$y2023_int, ...
+```
+
+Inspect permutation column names
+```{r}
+colnames(localmoran_perm(data_fixed$IR_2022, lw_queen, nsim = 99,
+                         alternative = "two.sided"))
+```
+Check 2022 results against the previous tabl
+
+```{r}
+lisa$y2022[c(11, 20, 18), ] %>% mutate(across(where(is.numeric), ~ round(., 3)))
+```
+
+Full 2022 table (for supplementary material)
+
+```{r}
+tab_lisa <- function(d) {
+  d %>% mutate(across(where(is.numeric), ~ round(., 3))) %>% arrange(p)
+}
+tab_lisa(lisa$y2022)       # 2022
+
+tab_lisa(lisa$y2023_int)   # 2023* (Linear interpolation)
+tab_lisa(lisa$y2023_22)    # 2023** (carry-forward 2022)
+tab_lisa(lisa$y2023_24)    # 2023*** (carry-back 2024)
+
+tab_lisa(lisa$y2024)       # 2024
+```
+
+Summary table for manuscript (raw p < 0.10)
+
+```{r}
+tab_main <- function(d) {
+  d %>% filter(p < 0.10 | p_perm < 0.10) %>%
+    select(Code, Name, I, z, p, q, p_perm, q_perm, Quadrant, Cluster, Cluster_perm) %>%
+    mutate(across(where(is.numeric), ~ round(., 3))) %>% arrange(p)
+}
+tab_main(lisa$y2022)
+tab_main(lisa$y2023_int)
+tab_main(lisa$y2023_22)
+tab_main(lisa$y2023_24)
+tab_main(lisa$y2024)
+```
+```{r}
+library(writexl)
+
+daftar_tabel <- list(
+  "y2022"     = tab_lisa(lisa$y2022),
+  "y2023_int" = tab_lisa(lisa$y2023_int),
+  "y2023_22"  = tab_lisa(lisa$y2023_22),
+  "y2023_24"  = tab_lisa(lisa$y2023_24),
+  "y2024"     = tab_lisa(lisa$y2024)
+)
+```
+
+```{r}
+write_xlsx(daftar_tabel, path = "hasil_tab_lisa_lisa.xlsx")
+```
+
+Consistency across the three 2023 scenarios
+```{r}
+cons <- data.frame(
+  Code = 1:27, Name = data_fixed$nama,
+  int = lisa$y2023_int$Cluster,
+  fwd = lisa$y2023_22$Cluster,
+  bck = lisa$y2023_24$Cluster
+)
+cons$consistent <- cons$int == cons$fwd & cons$fwd == cons$bck
+sum(cons$consistent)           # from 27
+cons[!cons$consistent, ]       # Units changing across scenarios
+```
+
+save cluster data for maps
+```{r}
+data_fixed$cluster_2022     <- lisa$y2022$Cluster
+data_fixed$cluster_2023_int <- lisa$y2023_int$Cluster
+data_fixed$cluster_2024     <- lisa$y2024$Cluster
+```
+
+visualisasi
+
+```{r}
+for (k in names(lisa)) {
+  data_fixed[[paste0("cl_",     k)]] <- lisa[[k]]$Cluster        # analytic + FDR
+  data_fixed[[paste0("clperm_", k)]] <- lisa[[k]]$Cluster_perm   # permutation + FDR
+  data_fixed[[paste0("quad_",   k)]] <- lisa[[k]]$Quadrant       # quadrant without significance threshold
+  data_fixed[[paste0("Ii_",     k)]] <- lisa[[k]]$I              # Local I
+}
+```
+
+```{r}
+library(ggplot2); library(ggspatial); library(tidyr); library(dplyr); library(sf)
+
+lisa_lab <- c(y2022 = "2022", y2023_int = "2023*", y2023_22 = "2023**",
+              y2023_24 = "2023***", y2024 = "2024")
+
+lisa_cols <- c("High-High" = "#d7191c", "Low-Low" = "#2c7bb6",
+               "High-Low" = "#fdae61", "Low-High" = "#abd9e9",
+               "Not significant" = "grey85")
+quad_cols <- lisa_cols[1:4]
+
+map_layers <- list(
+  geom_sf_text(data = lab_pts, aes(label = code), size = 2.3),
+  annotation_scale(location = "bl", width_hint = 0.3, text_cex = 0.6),
+  annotation_north_arrow(location = "tr", which_north = "true",
+                         height = unit(0.8, "cm"), width = unit(0.8, "cm"),
+                         style = north_arrow_minimal),labs(x = NULL, y = NULL),
+  theme_minimal(),
+  theme(axis.text = element_blank(), panel.grid = element_blank(),
+        strip.text = element_text(face = "bold"))
+)
+```
+
+```{r}
+cat_map <- function(prefix, pal, title, keys = names(lisa_lab), ncol = 3) {
+  cols <- paste0(prefix, keys)
+  d <- data_fixed %>%
+    select(code, all_of(cols)) %>%
+    pivot_longer(all_of(cols), names_to = "panel", values_to = "Cat") %>%
+    mutate(panel = factor(sub(paste0("^", prefix), "", panel),
+                          levels = keys, labels = lisa_lab[keys]),
+           Cat   = factor(Cat, levels = names(pal)))
+  ggplot() +
+    geom_sf(data = d, aes(fill = Cat), color = "grey30", linewidth = 0.2, show.legend = TRUE) +
+    facet_wrap(~ panel, ncol = ncol) +
+    scale_fill_manual(values = pal, name = title, drop = FALSE) +
+    map_layers
+}
+```
+
+```{r}
+# S-a. LISA cluster, analytic + FDR
+p_cl <- cat_map("cl_", lisa_cols, "LISA cluster\n(analytic, FDR)")
+p_cl
+
+# S-b. cluster LISA, permutation + FDR
+p_clperm <- cat_map("clperm_", lisa_cols, "LISA cluster\n(permutation, FDR)")
+p_clperm
+
+# S-c. quadrant Without significance threshold
+p_quad <- cat_map("quad_", quad_cols, "Moran quadrant\n(unadjusted)")
+p_quad
+```
+
+```{r}
+keys <- names(lisa_lab)
+d_I <- data_fixed %>%
+  select(code, all_of(paste0("Ii_", keys))) %>%
+  pivot_longer(starts_with("Ii_"), names_to = "panel", values_to = "Ii") %>%
+  mutate(panel = factor(sub("^Ii_", "", panel), levels = keys, labels = lisa_lab[keys]))
+
+p_I <- ggplot() +
+  geom_sf(data = d_I, aes(fill = Ii), color = "grey30", linewidth = 0.2) + labs(x = NULL, y = NULL) +
+  facet_wrap(~ panel, ncol = 3) +
+  scale_fill_gradient2(low = "#2c7bb6", mid = "white", high = "#d7191c",
+                       midpoint = 0, name = "Local Moran's I") +
+  map_layers
+p_I
+```
+
+```{r}
+vars_ir <- c(y2022 = "IR_2022", y2023_int = "IR_2023_int", y2023_22 = "IR_2023_22",
+             y2023_24 = "IR_2023_24", y2024 = "IR_2024")
+
+scat <- bind_rows(lapply(names(vars_ir), function(k) {
+  x  <- data_fixed[[vars_ir[[k]]]]
+  xc <- x - mean(x)
+  data.frame(panel = unname(lisa_lab[k]), code = 1:27,
+             x = xc, lag = lag.listw(lw_queen, xc),
+             Cluster = lisa[[k]]$Cluster)
+}))
+scat$panel   <- factor(scat$panel, levels = lisa_lab)
+scat$Cluster <- factor(scat$Cluster, levels = names(lisa_cols))
+
+p_scat <- ggplot(scat, aes(x, lag)) +
+  geom_hline(yintercept = 0, color = "grey60") +
+  geom_vline(xintercept = 0, color = "grey60") +
+  geom_smooth(method = "lm", se = FALSE, color = "black", linewidth = 0.4) +
+  geom_point(aes(color = Cluster), size = 2) +
+  geom_text(aes(label = code), vjust = -0.8, size = 2.6) +
+  scale_color_manual(values = lisa_cols, name = "LISA cluster", drop = FALSE) +
+  facet_wrap(~ panel, ncol = 3, scales = "free") +
+  labs(x = "Incidence rate (centred)", y = "Spatial lag (centred)") +
+  theme_minimal() + theme(strip.text = element_text(face = "bold"))
+p_scat
+```
+
+```{r}
+ggsave("Fig_S_LISA_cluster_analytic.png",    p_cl,     width = 12, height = 8, dpi = 600)
+ggsave("Fig_S_LISA_cluster_permutation.png", p_clperm, width = 12, height = 8, dpi = 600)
+ggsave("Fig_S_LISA_quadrant.png",            p_quad,   width = 12, height = 8, dpi = 600)
+ggsave("Fig_S_LISA_localI.png",              p_I,      width = 12, height = 8, dpi = 600)
+ggsave("Fig_S_Moran_scatter.png",            p_scat,   width = 12, height = 8, dpi = 600)
+```
+
+```{r}
+cat_map("cl_", lisa_cols, "LISA cluster", keys = c("y2022", "y2023_int", "y2024"), ncol = 3)
+```
+
+```{r}
+d_6 <- data_fixed %>%
+  select(code, cl_y2022, cl_y2023_int, cl_y2024,
+         clperm_y2022, clperm_y2023_int, clperm_y2024) %>%
+  pivot_longer(-c(code, geometry), names_to = "v", values_to = "Cat") %>%
+  mutate(
+    method = ifelse(grepl("^clperm_", v), "Permutation, FDR", "Analytic, FDR"),
+    year   = recode(sub("^cl(perm)?_y", "", v),
+                    "2022" = "2022", "2023_int" = "2023*", "2024" = "2024"),
+    Cat    = factor(Cat, levels = names(lisa_cols))
+  )
+
+p_6 <- ggplot() +
+  geom_sf(data = d_6, aes(fill = Cat), color = "grey30", linewidth = 0.2, show.legend = TRUE) +
+  facet_grid(method ~ year) +
+  scale_fill_manual(values = lisa_cols, name = "LISA cluster", drop = FALSE) +
+  map_layers
+```
+
+```{r}
+ggsave("Fig4_LISA_analytic_vs_permutation.png", p_6,
+       width = 12, height = 7, dpi = 600)
+```
+
+## GETIS-ORD Gi*
+
+```{r}
+pm_test <- localG_perm(data_fixed$IR_2022, lw_queen_st, nsim = 99,
+                       alternative = "two.sided", iseed = 2026)
+class(pm_test)
+is.matrix(pm_test)
+attributes(pm_test)$names
+attr(pm_test, "internals")
+```
+
+```{r}
+vars <- c(y2022     = "IR_2022",
+          y2023_int = "IR_2023_int",
+          y2023_22  = "IR_2023_22",
+          y2023_24  = "IR_2023_24",
+          y2024     = "IR_2024")
+
+run_gi <- function(var, nsim = 9999, alpha = 0.05) {
+  x <- data_fixed[[var]]
+
+  # analytic: z-score Gi* with self-inclusive weight, two sides
+  z <- as.numeric(localG(x, lw_queen_st))
+  p <- 2 * pnorm(-abs(z))
+  q <- p.adjust(p, method = "BH")
+
+  # conditional permutation (Value of unit i held fixed)
+pm <- localG_perm(x, lw_queen_st, nsim = nsim,
+                  alternative = "two.sided", iseed = 2026)
+
+pint <- attr(pm, "internals")                       # Permutation matrix
+pcol <- grep("Sim$", colnames(pint), value = TRUE)  # p column from simulation
+pcol <- pcol[!grepl("folded", pcol)][1]             # choose two side, not "folded"
+p_perm <- pint[, pcol]
+  q_perm <- p.adjust(p_perm, method = "BH")
+
+  cls <- function(zv, pv) {
+    ifelse(pv < alpha, ifelse(zv > 0, "Hotspot", "Coldspot"), "Not significant")
+  }
+
+  data.frame(
+    Code = 1:27, Name = data_fixed$nama, IR = x,
+    z = z, p = p, q = q, p_perm = p_perm, q_perm = q_perm,
+    Class_raw    = cls(z, p),        # p raw < 0,05 (without FDR)
+    Class        = cls(z, q),        # analytic + FDR
+    Class_perm   = cls(z, q_perm)    # permutation + FDR
+  )
+}
+
+gi <- lapply(vars, run_gi)   # list: gi$y2022, gi$y2023_int, ...
+```
+
+```{r}
+colnames(attr(pm_test, "internals"))
+```
+```{r}
+gi$y2022[c(11, 20, 9), ] %>% mutate(across(where(is.numeric), ~ round(., 3)))
+```
+
+```{r}
+all.equal(gi$y2022$z[11], gi$y2022$z[20])
+gi$y2022[c(11, 20), c("Code", "Name", "z", "p_perm", "q_perm")]
+```
+
+```{r}
+tab_gi <- function(d) {
+  d %>% mutate(across(where(is.numeric), ~ round(., 3))) %>% arrange(p)
+}
+
+cat("Table S6a. Gi* 2022\n");              tab_gi(gi$y2022)
+cat("\nTable S6b. Gi* 2023* (linear interpolation)\n");  tab_gi(gi$y2023_int)
+cat("\nTable S6c. Gi* 2023** (2022 carry-forward)\n");   tab_gi(gi$y2023_22)
+cat("\nTable S6d. Gi* 2023*** (2024 carry-back)\n");     tab_gi(gi$y2023_24)
+cat("\nTable S6e. Gi* 2024\n");              tab_gi(gi$y2024)
+```
+
+```{r}
+tab_gi <- function(d) {
+  d %>% mutate(across(where(is.numeric), ~ round(., 3))) %>% arrange(p)
+}
+
+cat("Table S6a. Gi* 2022\n");              tab_gi(gi$y2022)
+cat("\nTable S6b. Gi* 2023* (linear interpolation)\n");  tab_gi(gi$y2023_int)
+cat("\nTable S6c. Gi* 2023** (2022 carry-forward)\n");   tab_gi(gi$y2023_22)
+cat("\nTable S6d. Gi* 2023*** (2024 carry-back)\n");     tab_gi(gi$y2023_24)
+cat("\nTable S6e. Gi* 2024\n");              tab_gi(gi$y2024)
+```
+
+```{r}
+tab_gi_main <- function(d) {
+  d %>% filter(p < 0.10 | p_perm < 0.10) %>%
+    select(Code, Name, z, p, q, p_perm, q_perm, Class_raw, Class, Class_perm) %>%
+    mutate(across(where(is.numeric), ~ round(., 3))) %>% arrange(p)
+}
+tab_gi_main(gi$y2022)
+tab_gi_main(gi$y2023_int)
+tab_gi_main(gi$y2023_22)
+tab_gi_main(gi$y2023_24)
+tab_gi_main(gi$y2024)
+```
+
+```{r}
+daftar_tabel2 <- list(
+  "y2022"     = tab_gi(gi$y2022),
+  "y2023_int" = tab_gi(gi$y2023_int),
+  "y2023_22"  = tab_gi(gi$y2023_22),
+  "y2023_24"  = tab_gi(gi$y2023_24),
+  "y2024"     = tab_gi(gi$y2024)
+)
+
+# Export file Excel
+write_xlsx(daftar_tabel2, path = "hasil_tab_gi_gi.xlsx")
+```
+
+```{r}
+cons_gi <- data.frame(
+  Code = 1:27, Name = data_fixed$nama,
+  int = gi$y2023_int$Class,
+  fwd = gi$y2023_22$Class,
+  bck = gi$y2023_24$Class
+)
+cons_gi$consistent <- cons_gi$int == cons_gi$fwd & cons_gi$fwd == cons_gi$bck
+sum(cons_gi$consistent)          # dari 27
+cons_gi[!cons_gi$consistent, ]
+```
+
+```{r}
+for (k in names(gi)) {
+  data_fixed[[paste0("gi_cl_",     k)]] <- gi[[k]]$Class
+  data_fixed[[paste0("gi_clperm_", k)]] <- gi[[k]]$Class_perm
+  data_fixed[[paste0("gi_clraw_",  k)]] <- gi[[k]]$Class_raw
+  data_fixed[[paste0("gi_z_",      k)]] <- gi[[k]]$z
+}
+```
+
+Visualization
+
+```{r}
+gi_cols <- c("Hotspot"         = "#d7191c",
+             "Coldspot"        = "#2c7bb6",
+             "Not significant" = "grey85")
+```
+
+```{r}
+# S-a. Gi*, analitik + FDR (5 panel)
+p_gi <- cat_map("gi_cl_", gi_cols, "Gi* class\n(analytic, FDR)")
+p_gi
+
+# S-b. Gi*, permutasi + FDR (5 panel)
+p_giperm <- cat_map("gi_clperm_", gi_cols, "Gi* class\n(permutation, FDR)")
+p_giperm
+
+# S-c. Gi*, p mentah < 0,05 tanpa FDR (eksploratori)
+p_giraw <- cat_map("gi_clraw_", gi_cols, "Gi* class\n(raw p < 0.05, no FDR)")
+p_giraw
+```
+
+```{r}
+keys <- names(lisa_lab)
+d_z <- data_fixed %>%
+  select(code, all_of(paste0("gi_z_", keys))) %>%
+  pivot_longer(all_of(paste0("gi_z_", keys)), names_to = "panel", values_to = "z") %>%
+  mutate(panel = factor(sub("^gi_z_", "", panel), levels = keys, labels = lisa_lab[keys]))
+
+p_giz <- ggplot() +
+  geom_sf(data = d_z, aes(fill = z), color = "grey30", linewidth = 0.2) +
+  facet_wrap(~ panel, ncol = 3) +
+  scale_fill_gradient2(low = "#2c7bb6", mid = "white", high = "#d7191c",
+                       midpoint = 0, name = "Gi* z-score") +
+  map_layers
+p_giz
+```
+
+```{r}
+cols6 <- c("gi_cl_y2022", "gi_cl_y2023_int", "gi_cl_y2024",
+           "gi_clperm_y2022", "gi_clperm_y2023_int", "gi_clperm_y2024")
+
+d_g6 <- data_fixed %>%
+  select(code, all_of(cols6)) %>%
+  pivot_longer(all_of(cols6), names_to = "v", values_to = "Cat") %>%
+  mutate(
+    method = ifelse(grepl("^gi_clperm_", v), "Permutation, FDR", "Analytic, FDR"),
+    year   = recode(sub("^gi_cl(perm)?_y", "", v),
+                    "2022" = "2022", "2023_int" = "2023*", "2024" = "2024"),
+    Cat    = factor(Cat, levels = names(gi_cols))
+  )
+
+p_g6 <- ggplot() +
+  geom_sf(data = d_g6, aes(fill = Cat), color = "grey30", linewidth = 0.2, show.legend = TRUE) +
+  facet_grid(method ~ year) +
+  scale_fill_manual(values = gi_cols, name = "Gi* class", drop = FALSE) +
+  map_layers
+p_g6
+```
+
+```{r}
+nb4 <- data_fixed[data_fixed$code %in% c(6, 11, 12, 20), ]
+
+p_nb <- ggplot() +
+  geom_sf(data = filter(d_g6, year == "2022", method == "Analytic, FDR"),
+          aes(fill = Cat), color = "grey30", linewidth = 0.2, show.legend = TRUE) +
+  geom_sf(data = nb4, fill = NA, color = "black", linewidth = 0.4) +
+  scale_fill_manual(values = gi_cols, name = "Gi* class", drop = FALSE) +
+  map_layers
+p_nb
+```
+
+```{r}
+ggsave("Fig5_Gi_analytic_vs_permutation.png", p_g6, width = 12, height = 7, dpi = 600)
+```
+
+```{r}
+ggsave("Fig5b_Gi_neighbourhood_Bandung_Cimahi.png", p_nb,
+       width = 7, height = 5, dpi = 600)
+```
+
+```{r}
+# Supplementary (5 panel)
+ggsave("FigS_Gi_analytic_FDR.png",      p_gi,     width = 12, height = 8, dpi = 600)
+ggsave("FigS_Gi_permutation_FDR.png",   p_giperm, width = 12, height = 8, dpi = 600)
+ggsave("FigS_Gi_raw_p.png",             p_giraw,  width = 12, height = 8, dpi = 600)
+ggsave("FigS_Gi_zscore.png",            p_giz,    width = 12, height = 8, dpi = 600)
+```
+
+```{r}
+colnames(attr(pm_test, "internals"))
+```
+```{r}
+pint <- attr(pm_test, "internals")
+grep("Sim$", colnames(pint), value = TRUE)[!grepl("folded", grep("Sim$", colnames(pint), value = TRUE))][1]
+```
+```{r}
+tab_gi_main(gi$y2023_int)
+tab_gi_main(gi$y2024)
+table(Analytic = lisa$y2022$Cluster, Permutation = lisa$y2022$Cluster_perm)
+```
+
+```{r}
+lisa$y2022[c(11, 20), c("Code", "Name", "I", "z", "p", "q", "p_perm", "q_perm")]
+```
+
+```{r}
+ids <- c(11, 20)
+x   <- data_fixed$IR_2022
+
+tab7 <- data.frame(
+  Unit            = data_fixed$nama[ids],
+  Own_rate        = round(x[ids], 2),
+  N_neighbours    = card(nb_queen)[ids],
+  Neighbour_mean  = round(sapply(ids, function(i) mean(x[nb_queen[[i]]])), 1),
+  Gi_nbhd_mean    = round(sapply(ids, function(i) mean(x[nb_queen_st[[i]]])), 1),
+  LISA_I          = round(lisa$y2022$I[ids], 3),
+  LISA_z          = round(lisa$y2022$z[ids], 3),
+  LISA_p          = round(lisa$y2022$p[ids], 4),
+  LISA_q          = round(lisa$y2022$q[ids], 3),
+  Gi_z            = round(gi$y2022$z[ids], 3),
+  Gi_p            = round(gi$y2022$p[ids], 3),
+  Gi_q            = round(gi$y2022$q[ids], 3)
+)
+tab7
+```
+
+1a. EB Moran's I global (Assunção–Reis)
+
+```{r}
+eb_args <- list(
+  y2022     = c("pmk_2022", "populasi_2022"),
+  y2023_int = c("pmk_2023", "populasi_2023_int"),
+  y2023_22  = c("pmk_2023", "populasi_2023_22"),
+  y2023_24  = c("pmk_2023", "populasi_2023_24"),
+  y2024     = c("pmk_2024", "populasi_2024")
+)
+
+eb_global <- lapply(eb_args, function(a) {
+  set.seed(2026)
+  m <- EBImoran.mc(n = data_fixed[[a[1]]], x = data_fixed[[a[2]]],
+                   listw = lw_queen, nsim = 9999, alternative = "greater")
+  data.frame(EB_I = unname(m$statistic), p_perm = m$p.value)
+})
+do.call(rbind, eb_global) %>% mutate(across(everything(), ~ round(., 3)))
+```
+1b. Rate EB-smoothed
+```{r}
+for (k in names(eb_args)) {
+  a  <- eb_args[[k]]
+  eb <- EBest(n = data_fixed[[a[1]]], x = data_fixed[[a[2]]])
+  data_fixed[[paste0("EB_", k)]] <- eb$estmm * 1000 
+}
+
+# How much do the rates change? (2022)
+data.frame(Code = 1:27, Name = data_fixed$nama, Pop = data_fixed$populasi_2022,
+           Raw = round(data_fixed$IR_2022, 1), EB = round(data_fixed$EB_y2022, 1)) %>%
+  arrange(Pop) %>% head(8)
+```
+1c. LISA and Gi* in EB rate
+```{r}
+vars_eb <- c(y2022 = "EB_y2022", y2023_int = "EB_y2023_int", y2023_22 = "EB_y2023_22",
+             y2023_24 = "EB_y2023_24", y2024 = "EB_y2024")
+
+lisa_eb <- lapply(vars_eb, run_lisa)
+gi_eb   <- lapply(vars_eb, run_gi)
+```
+
+```{r}
+lisa_eb$y2022 %>% filter(p < 0.10 | p_perm < 0.10) %>%
+  select(Code, Name, I, z, p, q, p_perm, q_perm, Cluster, Cluster_perm) %>%
+  mutate(across(where(is.numeric), ~ round(., 3)))
+
+gi_eb$y2022 %>% filter(p < 0.10 | p_perm < 0.10) %>%
+  select(Code, Name, z, p, q, p_perm, q_perm, Class, Class_perm) %>%
+  mutate(across(where(is.numeric), ~ round(., 3)))
+```
+
+Analysis excluding Bandung City
+
+Rebuild data and spatial weights without Bandung City
+
+```{r}
+data_nb <- data_fixed[data_fixed$code != 11, ]   # 26 poligon
+
+nb_nb <- poly2nb(data_nb, queen = TRUE)
+summary(nb_nb)                                    
+card(nb_nb)[data_nb$code == 20]
+
+lw_nb    <- nb2listw(nb_nb, style = "W", zero.policy = TRUE)
+lw_nb_st <- nb2listw(include.self(nb_nb), style = "W", zero.policy = TRUE)
+```
+
+Global Moran's I without Bandung
+```{r}
+glob_nb <- lapply(vars, function(v) {
+  x  <- data_nb[[v]]
+  mt <- moran.test(x, lw_nb, randomisation = TRUE, alternative = "greater",
+                   zero.policy = TRUE)
+  set.seed(2026)
+  mc <- moran.mc(x, lw_nb, nsim = 9999, alternative = "greater", zero.policy = TRUE)
+  data.frame(I = unname(mt$estimate["Moran I statistic"]),
+             E_I = unname(mt$estimate["Expectation"]),
+             z = unname(mt$statistic),
+             p_anal = mt$p.value, p_perm = mc$p.value)
+})
+do.call(rbind, glob_nb) %>% mutate(across(everything(), ~ round(., 3)))
+```
+
+LISA and Gi* without Bandung
+```{r}
+run_lisa_g <- function(var, dat, lw, nsim = 9999, alpha = 0.05) {
+  x  <- dat[[var]]
+  an <- localmoran(x, lw, alternative = "two.sided", zero.policy = TRUE)
+  pm <- localmoran_perm(x, lw, nsim = nsim, alternative = "two.sided",
+                        iseed = 2026, zero.policy = TRUE)
+  pcol <- grep("^Pr\\(z.*Sim$", colnames(pm), value = TRUE)[1]
+  zc <- x - mean(x); lagz <- lag.listw(lw, zc, zero.policy = TRUE)
+  quad <- ifelse(zc >= 0 & lagz >= 0, "High-High",
+          ifelse(zc <  0 & lagz <  0, "Low-Low",
+          ifelse(zc >= 0 & lagz <  0, "High-Low", "Low-High")))
+  p <- an[, "Pr(z != E(Ii))"]; q <- p.adjust(p, "BH")
+  pp <- pm[, pcol];            qp <- p.adjust(pp, "BH")
+  data.frame(Code = dat$code, Name = dat$nama, I = an[, "Ii"], z = an[, "Z.Ii"],
+             p = p, q = q, p_perm = pp, q_perm = qp, Quadrant = quad,
+             Cluster      = ifelse(q  < alpha, quad, "Not significant"),
+             Cluster_perm = ifelse(qp < alpha, quad, "Not significant"))
+}
+
+run_gi_g <- function(var, dat, lw_st, nsim = 9999, alpha = 0.05) {
+  x <- dat[[var]]
+  z <- as.numeric(localG(x, lw_st, zero.policy = TRUE))
+  p <- 2 * pnorm(-abs(z)); q <- p.adjust(p, "BH")
+  pm   <- localG_perm(x, lw_st, nsim = nsim, alternative = "two.sided",
+                      iseed = 2026, zero.policy = TRUE)
+  pint <- attr(pm, "internals")
+  pcol <- grep("Sim$", colnames(pint), value = TRUE)
+  pcol <- pcol[!grepl("folded", pcol)][1]
+  pp <- pint[, pcol]; qp <- p.adjust(pp, "BH")
+  cls <- function(zv, pv) ifelse(pv < alpha, ifelse(zv > 0, "Hotspot", "Coldspot"),
+                                 "Not significant")
+  data.frame(Code = dat$code, Name = dat$nama, z = z, p = p, q = q,
+             p_perm = pp, q_perm = qp,
+             Class_raw = cls(z, p), Class = cls(z, q), Class_perm = cls(z, qp))
+}
+
+lisa_nb <- lapply(vars, run_lisa_g, dat = data_nb, lw = lw_nb)
+gi_nb   <- lapply(vars, run_gi_g,   dat = data_nb, lw_st = lw_nb_st)
+```
+
+results of 2022, 2023, 2024
+```{r}
+lisa_nb$y2022 %>% filter(p < 0.10 | p_perm < 0.10) %>%
+  select(Code, Name, I, z, p, q, p_perm, q_perm, Cluster, Cluster_perm) %>%
+  mutate(across(where(is.numeric), ~ round(., 3)))
+
+gi_nb$y2022 %>% filter(p < 0.10 | p_perm < 0.10) %>%
+  select(Code, Name, z, p, q, p_perm, q_perm, Class, Class_perm) %>%
+  mutate(across(where(is.numeric), ~ round(., 3)))
+
+# another year
+sapply(lisa_nb, function(d) sum(d$Cluster != "Not significant"))
+sapply(gi_nb,   function(d) sum(d$Class   != "Not significant"))
+sapply(lisa_eb, function(d) sum(d$Cluster      != "Not significant"))
+sapply(lisa_eb, function(d) sum(d$Cluster_perm != "Not significant"))
+sapply(gi_eb,   function(d) sum(d$Class        != "Not significant"))
+sapply(gi_eb,   function(d) sum(d$Class_perm   != "Not significant"))
+```
+without cimahi
+
+```{r}
+data_nc <- data_fixed[data_fixed$code != 20, ]
+
+nb_nc <- poly2nb(data_nc, queen = TRUE)
+summary(nb_nc)                                   
+card(nb_nc)[data_nc$code == 11]                  
+lw_nc    <- nb2listw(nb_nc, style = "W", zero.policy = TRUE)
+lw_nc_st <- nb2listw(include.self(nb_nc), style = "W", zero.policy = TRUE)
+```
+
+Global Moran's I without Cimahi
+```{r}
+glob_nc <- lapply(vars, function(v) {
+  x  <- data_nc[[v]]
+  mt <- moran.test(x, lw_nc, randomisation = TRUE, alternative = "greater",
+                   zero.policy = TRUE)
+  set.seed(2026)
+  mc <- moran.mc(x, lw_nc, nsim = 9999, alternative = "greater", zero.policy = TRUE)
+  data.frame(I = unname(mt$estimate["Moran I statistic"]),
+             z = unname(mt$statistic),
+             p_anal = mt$p.value, p_perm = mc$p.value)
+})
+do.call(rbind, glob_nc) %>% mutate(across(everything(), ~ round(., 3)))
+```
+
+LISA and Gi* without Cimahi (2022)
+```{r}
+lisa_nc <- lapply(vars, run_lisa_g, dat = data_nc, lw = lw_nc)
+gi_nc   <- lapply(vars, run_gi_g,   dat = data_nc, lw_st = lw_nc_st)
+
+lisa_nc$y2022 %>% filter(p < 0.10 | p_perm < 0.10) %>%
+  select(Code, Name, I, z, p, q, p_perm, q_perm, Cluster, Cluster_perm) %>%
+  mutate(across(where(is.numeric), ~ round(., 3)))
+
+gi_nc$y2022 %>% filter(p < 0.10 | p_perm < 0.10) %>%
+  select(Code, Name, z, p, q, p_perm, q_perm, Class, Class_perm) %>%
+  mutate(across(where(is.numeric), ~ round(., 3)))
+
+sapply(lisa_nc, function(d) sum(d$Cluster != "Not significant"))
+sapply(gi_nc,   function(d) sum(d$Class   != "Not significant"))
+```
+
+weight k-NN (Moran's I, LISA, Gi*).
+
+Build k-NN spatial weights
+```{r}
+coords <- st_coordinates(st_centroid(st_geometry(data_fixed)))
+
+make_knn <- function(k) {
+  nb    <- knn2nb(knearneigh(coords, k = k))
+  lw    <- nb2listw(nb, style = "W")
+  lw_st <- nb2listw(include.self(nb), style = "W")
+  list(nb = nb, lw = lw, lw_st = lw_st)
+}
+
+knn4 <- make_knn(4)
+knn6 <- make_knn(6)
+
+summary(knn4$nb)                    
+card(knn4$nb)[c(3, 7, 16, 18)]       
+knn4$nb[[11]]                        
+knn4$nb[[20]]                        
+```
+Global Moran's I with k-NN
+```{r}
+glob_knn <- function(lw) {
+  do.call(rbind, lapply(vars, function(v) {
+    x  <- data_fixed[[v]]
+    mt <- moran.test(x, lw, randomisation = TRUE, alternative = "greater")
+    set.seed(2026)
+    mc <- moran.mc(x, lw, nsim = 9999, alternative = "greater")
+    data.frame(I = unname(mt$estimate["Moran I statistic"]),
+               z = unname(mt$statistic),
+               p_anal = mt$p.value, p_perm = mc$p.value)
+  }))
+}
+cat("k = 4\n"); glob_knn(knn4$lw) %>% mutate(across(everything(), ~ round(., 3)))
+cat("\nk = 6\n"); glob_knn(knn6$lw) %>% mutate(across(everything(), ~ round(., 3)))
+```
+LISA and Gi* with k-NN
+```{r}
+lisa_k4 <- lapply(vars, run_lisa_g, dat = data_fixed, lw = knn4$lw)
+gi_k4   <- lapply(vars, run_gi_g,   dat = data_fixed, lw_st = knn4$lw_st)
+
+lisa_k4$y2022 %>% filter(p < 0.10 | p_perm < 0.10) %>%
+  select(Code, Name, I, z, p, q, p_perm, q_perm, Cluster, Cluster_perm) %>%
+  mutate(across(where(is.numeric), ~ round(., 3)))
+
+gi_k4$y2022 %>% filter(p < 0.10 | p_perm < 0.10) %>%
+  select(Code, Name, z, p, q, p_perm, q_perm, Class, Class_perm) %>%
+  mutate(across(where(is.numeric), ~ round(., 3)))
+
+sapply(lisa_k4, function(d) sum(d$Cluster != "Not significant"))
+sapply(gi_k4,   function(d) sum(d$Class   != "Not significant"))
+```
+
+k = 6 for LISA and Gi* (optional)
+```{r}
+lisa_k6 <- lapply(vars, run_lisa_g, dat = data_fixed, lw = knn6$lw)
+gi_k6   <- lapply(vars, run_gi_g,   dat = data_fixed, lw_st = knn6$lw_st)
+sapply(lisa_k6, function(d) sum(d$Cluster != "Not significant"))
+sapply(gi_k6,   function(d) sum(d$Class   != "Not significant"))
+```
+
+```{r}
+g_k4 <- glob_knn(knn4$lw)
+g_k6 <- glob_knn(knn6$lw)
+```
+
+```{r}
+n_sig <- function(d, col) sum(d[[col]] != "Not significant")
+
+L <- list(main = lisa, eb = lisa_eb, nb = lisa_nb, nc = lisa_nc,
+          k4 = lisa_k4, k6 = lisa_k6)
+G <- list(main = gi,   eb = gi_eb,   nb = gi_nb,   nc = gi_nc,
+          k4 = gi_k4,   k6 = gi_k6)
+
+tab8 <- data.frame(
+  Analysis = c("Queen, raw rates", "EB smoothed", "Without Bandung City",
+               "Without Cimahi City", "k-NN, k = 4", "k-NN, k = 6"),
+  n        = c(27, 27, 26, 26, 27, 27),
+  I        = c(unname(moran_2022$estimate["Moran I statistic"]),
+               eb_global$y2022$EB_I,
+               glob_nb$y2022$I, glob_nc$y2022$I,
+               g_k4["y2022", "I"], g_k6["y2022", "I"]),
+  p_anal   = c(moran_2022$p.value, NA,
+               glob_nb$y2022$p_anal, glob_nc$y2022$p_anal,
+               g_k4["y2022", "p_anal"], g_k6["y2022", "p_anal"]),
+  p_perm   = c(mc_2022$p.value, eb_global$y2022$p_perm,
+               glob_nb$y2022$p_perm, glob_nc$y2022$p_perm,
+               g_k4["y2022", "p_perm"], g_k6["y2022", "p_perm"]),
+  LISA_an  = unname(sapply(L, function(l) n_sig(l$y2022, "Cluster"))),
+  LISA_pm  = unname(sapply(L, function(l) n_sig(l$y2022, "Cluster_perm"))),
+  Gi_an    = unname(sapply(G, function(g) n_sig(g$y2022, "Class"))),
+  Gi_pm    = unname(sapply(G, function(g) n_sig(g$y2022, "Class_perm")))
+)
+tab8 %>% mutate(across(c(I, p_anal, p_perm), ~ round(., 3)))
+```
+
+```{r}
+yrs <- c("y2023_int", "y2023_22", "y2023_24", "y2024")
+data.frame(
+  Analysis = tab8$Analysis,
+  LISA_2023_24 = unname(sapply(L, function(l)
+    sum(sapply(l[yrs], n_sig, col = "Cluster") + sapply(l[yrs], n_sig, col = "Cluster_perm")))),
+  Gi_2023_24 = unname(sapply(G, function(g)
+    sum(sapply(g[yrs], n_sig, col = "Class") + sapply(g[yrs], n_sig, col = "Class_perm"))))
+)
+```
+```{r}
+library(dplyr); library(openxlsx); library(sf)
+
+yr_lab <- c(y2022 = "2022", y2023_int = "2023*", y2023_22 = "2023**",
+            y2023_24 = "2023***", y2024 = "2024")
+r3 <- function(d) d %>% mutate(across(where(is.numeric), ~ round(., 3)))
+
+stack_res <- function(res, analysis)
+  bind_rows(lapply(names(res), function(y)
+    res[[y]] %>% mutate(Analysis = analysis, Year = yr_lab[[y]], .before = 1)))
+
+S_LISA <- bind_rows(
+  stack_res(lisa,    "Queen, raw rates"),
+  stack_res(lisa_eb, "EB smoothed"),
+  stack_res(lisa_nb, "Without Bandung City"),
+  stack_res(lisa_nc, "Without Cimahi City"),
+  stack_res(lisa_k4, "k-NN, k = 4"),
+  stack_res(lisa_k6, "k-NN, k = 6")) %>% r3()
+
+S_GI <- bind_rows(
+  stack_res(gi,    "Queen, raw rates"),
+  stack_res(gi_eb, "EB smoothed"),
+  stack_res(gi_nb, "Without Bandung City"),
+  stack_res(gi_nc, "Without Cimahi City"),
+  stack_res(gi_k4, "k-NN, k = 4"),
+  stack_res(gi_k6, "k-NN, k = 6")) %>% r3()
+
+# Moran's I global
+# Queen
+ml <- list(moran_2022, moran_2023_int, moran_2023_22, moran_2023_24, moran_2024)
+cl <- list(mc_2022,    mc_2023_int,    mc_2023_22,    mc_2023_24,    mc_2024)
+glob_main <- data.frame(
+  I      = sapply(ml, function(m) unname(m$estimate["Moran I statistic"])),
+  E_I    = sapply(ml, function(m) unname(m$estimate["Expectation"])),
+  z      = sapply(ml, function(m) unname(m$statistic)),
+  p_anal = sapply(ml, function(m) m$p.value),
+  p_perm = sapply(cl, function(m) m$p.value),
+  row.names = names(vars))
+
+to_df <- function(x, analysis) {
+  d <- if (is.data.frame(x)) x else do.call(rbind, x)
+  if ("EB_I" %in% names(d)) d <- rename(d, I = EB_I)     
+  d$Year <- unname(yr_lab[rownames(d)])
+  d %>% mutate(Analysis = analysis, .before = 1)
+}
+
+S_GLOBAL <- bind_rows(
+  to_df(glob_main,         "Queen, raw rates"),
+  to_df(eb_global,         "EB smoothed (EB Moran's I)"),
+  to_df(glob_nb,           "Without Bandung City"),
+  to_df(glob_nc,           "Without Cimahi City"),
+  to_df(glob_knn(knn4$lw), "k-NN, k = 4"),
+  to_df(glob_knn(knn6$lw), "k-NN, k = 6")) %>% r3()
+rownames(S_GLOBAL) <- NULL
+
+# Raw Rate  vs EB, population, and case
+S_RATE <- data_fixed %>% st_drop_geometry() %>%
+  select(Code = code, Name = nama, starts_with("pmk_"), starts_with("populasi_"),
+         starts_with("IR_"), starts_with("EB_")) %>% r3()
+
+# Dataset 
+S_DATA <- data_fixed %>% st_drop_geometry() %>%
+  select(Code = code, Name = nama, starts_with("pmk_"), starts_with("populasi_"),
+         starts_with("IR_"))
+
+# neighbor
+S_NB   <- nb_tab
+S_NBST <- nb_tab_gi
+S_KNN  <- data.frame(Code = 1:27, Name = data_fixed$nama,
+  k4 = sapply(knn4$nb, function(x) paste(sort(x), collapse = ",")),
+  k6 = sapply(knn6$nb, function(x) paste(sort(x), collapse = ",")))
+
+S_SUMMARY <- r3(tab8)
+
+sheets <- list(
+  "S_Data" = S_DATA, "S_Rate_EB" = S_RATE, "S_Neighbours_Queen" = S_NB,
+  "S_Neighbours_Gi" = S_NBST, "S_Neighbours_kNN" = S_KNN,
+  "S_Global_Moran" = S_GLOBAL, "S_LISA_all" = S_LISA, "S_Gi_all" = S_GI,
+  "S_Summary_T8" = S_SUMMARY)
+
+wb <- createWorkbook()
+hs <- createStyle(textDecoration = "bold", fgFill = "#D9E1F2", border = "bottom")
+for (nm in names(sheets)) {
+  addWorksheet(wb, nm)
+  writeData(wb, nm, sheets[[nm]], headerStyle = hs)
+  freezePane(wb, nm, firstRow = TRUE)
+  setColWidths(wb, nm, cols = seq_len(ncol(sheets[[nm]])), widths = "auto")
+}
+addWorksheet(wb, "README")
+writeData(wb, "README", data.frame(Note = c(
+  "q = Benjamini-Hochberg adjusted p-value; _perm = 9,999 conditional permutations (seed 2026).",
+  "Ns = not significant; HH/LL/HL/LH = High-High, Low-Low, High-Low, Low-High.",
+  "Year 2023* = linear interpolation, 2023** = 2022 carry-forward, 2023*** = 2024 carry-back.",
+  "Class_raw = unadjusted p < 0.05; Class = FDR q < 0.05 (analytic); Class_perm = FDR q < 0.05 (permutation).")))
+saveWorkbook(wb, "Supplementary_results.xlsx", overwrite = TRUE)
+```
+
+```{r}
+# install.packages(c("flextable", "officer"))
+library(flextable); library(officer); library(dplyr)
+
+cols_lisa_tab <- c(Code = "Code", Name = "Name", LISA = "I", z = "z", p = "p", q = "q",
+  `p-perm` = "p_perm", `q-perm` = "q_perm", Quadrant = "Quadrant",
+  Cluster = "Cluster", `Cluster (perm)` = "Cluster_perm")
+cols_gi_tab <- c(Code = "Code", Name = "Name", `Gi* z` = "z", p = "p", q = "q",
+  `p-perm` = "p_perm", `q-perm` = "q_perm", `Class (raw)` = "Class_raw",
+  Class = "Class", `Class (perm)` = "Class_perm")
+
+pick <- function(d, an, yr, cols)
+  d %>% filter(Analysis == an, Year == yr) %>% select(all_of(cols))
+Q <- "Queen, raw rates"
+
+sens <- S_LISA %>% filter(Year == "2022", Analysis != Q) %>%
+  select(Analysis, Code, Name, LISA = I, z, p, q, `p-perm` = p_perm,
+         `q-perm` = q_perm, Cluster, `Cluster (perm)` = Cluster_perm) %>%
+  left_join(S_GI %>% filter(Year == "2022") %>%
+              select(Analysis, Code, `Gi* z` = z, `Gi* p` = p, `Gi* q` = q,
+                     `Gi* p-perm` = p_perm, `Gi* q-perm` = q_perm,
+                     Class, `Class (perm)` = Class_perm),
+            by = c("Analysis", "Code")) %>%
+  filter(pmin(p, `p-perm`, `Gi* p`, `Gi* p-perm`) < 0.10)
+
+tabs <- list(
+  "Table S1. Queen contiguity neighbours (Global Moran's I and LISA)" = S_NB,
+  "Table S2. Self-inclusive neighbourhoods used for Getis-Ord Gi*" = S_NBST,
+  "Table S3. Raw and Empirical Bayes rates" = S_RATE,
+  "Table S4. LISA, 2022" = pick(S_LISA, Q, "2022", cols_lisa_tab),
+  "Table S5. LISA, 2023* (linear interpolation)" = pick(S_LISA, Q, "2023*", cols_lisa_tab),
+  "Table S6. LISA, 2023** (2022 carry-forward)" = pick(S_LISA, Q, "2023**", cols_lisa_tab),
+  "Table S7. LISA, 2023*** (2024 carry-back)" = pick(S_LISA, Q, "2023***", cols_lisa_tab),
+  "Table S8. LISA, 2024" = pick(S_LISA, Q, "2024", cols_lisa_tab),
+  "Table S9. Getis-Ord Gi*, 2022" = pick(S_GI, Q, "2022", cols_gi_tab),
+  "Table S10. Getis-Ord Gi*, 2023*" = pick(S_GI, Q, "2023*", cols_gi_tab),
+  "Table S11. Getis-Ord Gi*, 2023**" = pick(S_GI, Q, "2023**", cols_gi_tab),
+  "Table S12. Getis-Ord Gi*, 2023***" = pick(S_GI, Q, "2023***", cols_gi_tab),
+  "Table S13. Getis-Ord Gi*, 2024" = pick(S_GI, Q, "2024", cols_gi_tab),
+  "Table S14. Global Moran's I under sensitivity analyses" = S_GLOBAL,
+  "Table S15. LISA and Gi* in 2022 under sensitivity analyses (raw p < 0.10)" = sens,
+  "Table S16. k-nearest-neighbour sets" = S_KNN)
+
+mk <- function(df, cap)
+  flextable(df) %>% set_caption(cap) %>%
+  font(fontname = "Times New Roman", part = "all") %>% fontsize(size = 8, part = "all") %>%
+  bold(part = "header") %>% theme_booktabs() %>%
+  colformat_double(digits = 3) %>% autofit()
+
+doc <- read_docx()
+for (nm in names(tabs)) doc <- doc %>% body_add_flextable(mk(tabs[[nm]], nm)) %>% body_add_par("")
+doc <- body_end_section_landscape(doc)
+print(doc, target = "Supplementary_tables.docx")
+```
+
+Substantive points
+
+
+```{r}
+data_fixed[11, c("nama", "pmk_2022", "populasi_2022")] %>% st_drop_geometry()
+
+cases_11 <- data_fixed$pmk_2022[11]
+
+# Alternative denominator for the City of Bandung
+pops <- c(
+  Pop_2022_original  = data_fixed$populasi_2022[11],      # 634
+  Imp_2023_carryfwd  = data_fixed$populasi_2023_22[11],   # 795
+  Imp_2023_interp    = data_fixed$populasi_2023_int[11],  # 1,304
+  Pop_2024           = data_fixed$populasi_2024[11],      # 1,706
+  Imp_2023_carryback = data_fixed$populasi_2023_24[11]    # 1,814
+)
+
+den_test <- do.call(rbind, lapply(names(pops), function(nm) {
+  x <- data_fixed$IR_2022
+  x[11] <- cases_11 / pops[[nm]] * 1000          # change bandung city
+  mt <- moran.test(x, lw_queen, randomisation = TRUE, alternative = "greater")
+  set.seed(2026)
+  mc <- moran.mc(x, lw_queen, nsim = 9999, alternative = "greater")
+  data.frame(Scenario    = nm,
+             Pop_Bandung = pops[[nm]],
+             IR_Bandung  = round(x[11], 1),
+             I           = round(unname(mt$estimate["Moran I statistic"]), 3),
+             p_anal      = round(mt$p.value, 3),
+             p_perm      = round(mc$p.value, 3))
+}))
+den_test
+```
+
+```{r}
+x_alt     <- data_fixed$IR_2022      
+x_alt[11] <- 491 / 1706 * 1000       
+
+moran.test(x_alt, lw_queen, randomisation = TRUE, alternative = "greater")
+
+set.seed(2026)
+moran.mc(x_alt, lw_queen, nsim = 9999, alternative = "greater")
+```
+```{r}
+set.seed(2026)
+moran.mc(data_fixed$IR_2022, lw_queen, nsim = 9999, alternative = "greater")$p.value
+```
+```{r}
+pops <- c(asli_2022 = 634, carry_fwd_2023 = 795, interp_2023 = 1304,
+          pop_2024 = 1706, carry_back_2023 = 1814)
+
+den_test <- do.call(rbind, lapply(names(pops), function(nm) {
+  x <- data_fixed$IR_2022
+  x[11] <- 491 / pops[[nm]] * 1000
+  mt <- moran.test(x, lw_queen, randomisation = TRUE, alternative = "greater")
+  set.seed(2026)
+  mc <- moran.mc(x, lw_queen, nsim = 9999, alternative = "greater")
+  data.frame(Skenario = nm, Pop = pops[[nm]], IR_Bandung = round(x[11], 1),
+             I = round(unname(mt$estimate["Moran I statistic"]), 3),
+             p_anal = round(mt$p.value, 3), p_perm = round(mc$p.value, 3))
+}))
+den_test
+```
+
+
